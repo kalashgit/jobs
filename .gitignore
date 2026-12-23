@@ -1,0 +1,10 @@
+# Personal Jobbot data and credentials
+/jobbot-private.zip
+/data/
+/.env
+/.env.*
+*.sqlite
+*.sqlite3
+*.db
+*.pem
+*.key
