@@ -1,0 +1,76 @@
+name: jobbot
+
+on:
+  schedule:
+    - cron: "7 */3 * * *"
+  workflow_dispatch:
+    inputs:
+      force:
+        description: "Ignore per-source fetch intervals"
+        required: false
+        default: "false"
+  push:
+    paths:
+      - "data/decisions.json"
+      - "data/control.json"
+      - "data/preferences.json"
+      - "data/sources.json"
+
+permissions:
+  contents: write
+
+concurrency:
+  group: jobbot
+  cancel-in-progress: false
+
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Self-test
+        run: python -m unittest discover -s tests
+
+      - name: Run pipeline
+        env:
+          FORCE: ${{ github.event.inputs.force }}
+          GMAIL_ADDRESS: ${{ secrets.GMAIL_ADDRESS }}
+          GMAIL_APP_PASSWORD: ${{ secrets.GMAIL_APP_PASSWORD }}
+          LLM_BASE_URL: ${{ secrets.LLM_BASE_URL }}
+          LLM_API_KEY: ${{ secrets.LLM_API_KEY }}
+          LLM_MODEL: ${{ secrets.LLM_MODEL }}
+        run: |
+          if [ "$FORCE" = "true" ]; then python -m jobbot run --force; else python -m jobbot run; fi
+
+      - name: Check for form work
+        id: forms
+        run: echo "todo=$(python -m jobbot forms-pending)" >> "$GITHUB_OUTPUT"
+
+      - name: Prefill / submit approved forms (headless browser)
+        if: steps.forms.outputs.todo == 'yes'
+        env:
+          GMAIL_ADDRESS: ${{ secrets.GMAIL_ADDRESS }}
+        run: |
+          pip install playwright==1.49.1
+          playwright install --with-deps chromium
+          python -m jobbot forms
+
+      - name: Commit data
+        run: |
+          git config user.name "jobbot"
+          git config user.email "jobbot@users.noreply.github.com"
+          git add data
+          if git diff --cached --quiet; then echo "no changes"; exit 0; fi
+          git commit -m "data: update $(date -u +%Y-%m-%dT%H:%MZ)"
+          for i in 1 2 3; do
+            git pull --rebase --autostash && git push && exit 0
+            sleep $((i * 5))
+          done
+          echo "push failed" >&2
+          exit 1
